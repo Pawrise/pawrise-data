@@ -78,6 +78,7 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GRAFANA_DISCORD_WEBHOOK: ${GRAFANA_DISCORD_WEBHOOK:-https://discord.com/api/webhooks/0/placeholder}
       DB_USER: ${DB_USER:-pawrise}
       DB_PASSWORD: ${DB_PASSWORD:-pawrise123}
       DB_NAME: ${DB_NAME:-pawrise_care}
