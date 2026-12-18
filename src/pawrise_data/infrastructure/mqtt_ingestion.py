@@ -25,6 +25,8 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_TOPIC = os.getenv("MQTT_TOPIC", "pawrise/+/telemetry")
 MQTT_USERNAME = os.getenv("MQTT_USERNAME")
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD")
+MQTT_USE_TLS = os.getenv("MQTT_USE_TLS", "false").lower() in ("1", "true", "yes")
+MQTT_CA_CERT = os.getenv("MQTT_CA_CERT") or None
 KAFKA_BROKER_URL = os.getenv("KAFKA_BROKER_URL", "localhost:9092")
 KAFKA_TOPIC = os.getenv("KAFKA_TOPIC", "dog_metrics_topic")
 BPM_WINDOW_SIZE = int(os.getenv("BPM_WINDOW_SIZE", "5"))
@@ -95,6 +97,9 @@ class MqttToKafkaBridge:
         self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         if MQTT_USERNAME:
             self._client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
+        if MQTT_USE_TLS:
+            # CA système par défaut ; `MQTT_CA_CERT` pour une autorité privée.
+            self._client.tls_set(ca_certs=MQTT_CA_CERT)
         self._client.on_connect = self._on_connect
         self._client.on_message = self._on_message
         self._stop = threading.Event()

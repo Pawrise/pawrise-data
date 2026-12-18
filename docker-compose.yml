@@ -70,9 +70,13 @@ services:
     container_name: pawrise-bridge
     command: ["python", "-m", "pawrise_data.infrastructure.mqtt_ingestion"]
     environment:
-      MQTT_HOST: mosquitto
-      MQTT_USERNAME: bridge
-      MQTT_PASSWORD: ${MQTT_BRIDGE_PASSWORD:-bridge-dev}
+      # Par défaut : Mosquitto local. Le .env surcharge pour viser un broker distant (TLS).
+      MQTT_HOST: ${MQTT_HOST:-mosquitto}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-bridge}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-${MQTT_BRIDGE_PASSWORD:-bridge-dev}}
+      MQTT_USE_TLS: ${MQTT_USE_TLS:-false}
+      MQTT_CA_CERT: ${MQTT_CA_CERT:-}
       KAFKA_BROKER_URL: kafka:29092
     depends_on:
       - mosquitto
