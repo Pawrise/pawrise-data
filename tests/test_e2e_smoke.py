@@ -97,6 +97,11 @@ def pipeline(stack: None) -> Iterator[None]:
         **os.environ,
         "METRICS_PORT": str(_free_port()),
         "BRIDGE_METRICS_PORT": str(_free_port()),
+        # Toujours le Mosquitto local, même si le .env vise un broker distant (TLS).
+        "MQTT_HOST": MQTT_HOST,
+        "MQTT_PORT": str(MQTT_PORT),
+        "MQTT_USE_TLS": "false",
+        "MQTT_CA_CERT": "",
         "MQTT_USERNAME": "bridge",
         "MQTT_PASSWORD": MQTT_BRIDGE_PASSWORD,
     }
