@@ -16,12 +16,17 @@ from confluent_kafka import Producer
 from pydantic import BaseModel, Field, ValidationError
 from rich.console import Console
 
+from pawrise_data.infrastructure import bridge_metrics as prom
+
 console = Console()
 
-# Configuration
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_TOPIC = os.getenv("MQTT_TOPIC", "pawrise/+/telemetry")
+MQTT_USERNAME = os.getenv("MQTT_USERNAME")
+MQTT_PASSWORD = os.getenv("MQTT_PASSWORD")
+MQTT_USE_TLS = os.getenv("MQTT_USE_TLS", "false").lower() in ("1", "true", "yes")
+MQTT_CA_CERT = os.getenv("MQTT_CA_CERT") or None
 KAFKA_BROKER_URL = os.getenv("KAFKA_BROKER_URL", "localhost:9092")
 KAFKA_TOPIC = os.getenv("KAFKA_TOPIC", "dog_metrics_topic")
 BPM_WINDOW_SIZE = int(os.getenv("BPM_WINDOW_SIZE", "5"))
@@ -30,6 +35,7 @@ MAX_TRACKED_COLLARS = int(os.getenv("MAX_TRACKED_COLLARS", "10000"))
 
 class Activity(str, Enum):
     """Niveau d'activité du chien tel qu'envoyé par le collier."""
+
     REST = "REST"
     WALKING = "WALKING"
     RUNNING = "RUNNING"
@@ -38,6 +44,7 @@ class Activity(str, Enum):
 
 class CollarPayload(BaseModel):
     """Payload brut publié par le collier sur MQTT."""
+
     device_id: UUID
     temperature: float
     activity: Activity
@@ -48,6 +55,7 @@ class CollarPayload(BaseModel):
 
 class EnrichedMetric(BaseModel):
     """Data Contract publié sur `dog_metrics_topic` (Stream Enrichment)."""
+
     anonymous_collar_id: UUID
     recorded_at: datetime
     temperature: float
@@ -68,7 +76,11 @@ def mock_enrich(collar: CollarPayload) -> dict[str, Any]:
     """
     rng = random.Random(collar.device_id.int)
     breed_size = rng.choice(("small", "medium", "large"))
-    weight_range = {"small": (3.0, 10.0), "medium": (10.0, 25.0), "large": (25.0, 50.0)}[breed_size]
+    weight_range = {
+        "small": (3.0, 10.0),
+        "medium": (10.0, 25.0),
+        "large": (25.0, 50.0),
+    }[breed_size]
     return {
         "weight_kg": round(rng.uniform(*weight_range), 1),
         "age_months": rng.randint(2, 180),
@@ -83,6 +95,11 @@ class MqttToKafkaBridge:
         """Prépare le producteur Kafka, le client MQTT et la mémoire des moyennes mobiles (une fenêtre par collier)."""
         self._producer = Producer({"bootstrap.servers": KAFKA_BROKER_URL})
         self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        if MQTT_USERNAME:
+            self._client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
+        if MQTT_USE_TLS:
+            # CA système par défaut ; `MQTT_CA_CERT` pour une autorité privée.
+            self._client.tls_set(ca_certs=MQTT_CA_CERT)
         self._client.on_connect = self._on_connect
         self._client.on_message = self._on_message
         self._stop = threading.Event()
@@ -92,7 +109,9 @@ class MqttToKafkaBridge:
         """Moyenne mobile du bpm par collier (état porté par l'ingestion, pas par le détecteur)."""
         if collar.bpm is None:
             return None
-        window = self._bpm_windows.setdefault(collar.device_id, deque(maxlen=BPM_WINDOW_SIZE))
+        window = self._bpm_windows.setdefault(
+            collar.device_id, deque(maxlen=BPM_WINDOW_SIZE)
+        )
         self._bpm_windows.move_to_end(collar.device_id)
         while len(self._bpm_windows) > MAX_TRACKED_COLLARS:
             self._bpm_windows.popitem(last=False)
@@ -103,6 +122,7 @@ class MqttToKafkaBridge:
     def _delivery_report(err: Any, msg: Any) -> None:
         """Appelé par Kafka après l'envoi : signale un échec de livraison."""
         if err is not None:
+            prom.KAFKA_DELIVERY_ERRORS.inc()
             console.print(f"[red]Échec de livraison Kafka: {err}[/red]")
 
     def _on_connect(
@@ -120,10 +140,15 @@ class MqttToKafkaBridge:
         client.subscribe(MQTT_TOPIC, qos=1)
         console.print(f"[green]MQTT connecté, abonné à[/green] {MQTT_TOPIC}")
 
-    def _on_message(self, client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
+    def _on_message(
+        self, client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage
+    ) -> None:
         """Traite un message collier : le valide, l'enrichit (profil + bpm lissé) puis le publie dans Kafka. Un message invalide est écarté."""
+        prom.MQTT_RECEIVED.inc()
         try:
-            collar = CollarPayload.model_validate(json.loads(msg.payload.decode("utf-8")))
+            collar = CollarPayload.model_validate(
+                json.loads(msg.payload.decode("utf-8"))
+            )
             metric = EnrichedMetric.model_validate(
                 {
                     "anonymous_collar_id": collar.device_id,
@@ -138,6 +163,7 @@ class MqttToKafkaBridge:
                 }
             )
         except (json.JSONDecodeError, UnicodeDecodeError, ValidationError) as exc:
+            prom.MQTT_REJECTED.inc()
             console.print(f"[yellow]Message rejeté sur {msg.topic}: {exc}[/yellow]")
             return
 
@@ -148,12 +174,17 @@ class MqttToKafkaBridge:
             callback=self._delivery_report,
         )
         self._producer.poll(0)
-        console.print(f"[dim]{msg.topic} -> {KAFKA_TOPIC} ({metric.anonymous_collar_id})[/dim]")
+        prom.MQTT_PUBLISHED.inc()
+        prom.TRACKED_COLLARS.set(len(self._bpm_windows))
+        console.print(
+            f"[dim]{msg.topic} -> {KAFKA_TOPIC} ({metric.anonymous_collar_id})[/dim]"
+        )
 
     def run(self) -> None:
         """Lance le pont jusqu'à Ctrl+C / SIGTERM, puis s'arrête proprement (envoi des messages en attente)."""
         signal.signal(signal.SIGINT, lambda *_: self._stop.set())
         signal.signal(signal.SIGTERM, lambda *_: self._stop.set())
+        prom.start_bridge_metrics_server()
         console.print(
             f"[bold cyan]Pawrise Care[/bold cyan] - MQTT ({MQTT_HOST}:{MQTT_PORT}) -> Kafka ({KAFKA_BROKER_URL})"
         )

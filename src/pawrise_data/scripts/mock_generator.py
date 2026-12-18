@@ -2,6 +2,10 @@
 
 Aucun accès BDD / Kafka : ce module ne fait que fabriquer des payloads MQTT
 conformes à `CollarPayload` (cf. `infrastructure/mqtt_ingestion.py`).
+
+Colliers fixes, dont le profil est déterministe côté ingestion (`mock_enrich`) :
+A = chien au repos, B = chien en fugue (ESCAPE), C = urgence critique au repos,
+MEDIUM / LARGE = colliers de breed_size `medium` / `large`.
 """
 
 import random
@@ -9,13 +13,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-# UUIDs fixes (enrichissement déterministe par device_id côté ingestion)
-COLLAR_A = "11111111-1111-1111-1111-111111111111"  # Chien au repos
-COLLAR_B = "22222222-2222-2222-2222-222222222222"  # Chien en fugue (ESCAPE)
-COLLAR_C = "33333333-3333-3333-3333-333333333333"  # Urgence critique au repos
-# Colliers dont le breed_size (dérivé du device_id par mock_enrich) est connu
-COLLAR_MEDIUM = "00000006-0006-4006-8006-000000000006"  # breed_size = medium
-COLLAR_LARGE = "00000009-0009-4009-8009-000000000009"  # breed_size = large
+COLLAR_A = "11111111-1111-1111-1111-111111111111"
+COLLAR_B = "22222222-2222-2222-2222-222222222222"
+COLLAR_C = "33333333-3333-3333-3333-333333333333"
+COLLAR_MEDIUM = "00000006-0006-4006-8006-000000000006"
+COLLAR_LARGE = "00000009-0009-4009-8009-000000000009"
 
 
 def _payload(
@@ -104,9 +106,10 @@ def critical_at_rest(device_id: str = COLLAR_C) -> dict[str, Any]:
 @dataclass(frozen=True)
 class Scenario:
     """Un scénario de test : nom, résultat attendu, générateur, collier utilisé et nombre de messages."""
+
     name: str
     description: str
-    expected: str  # NORMAL | CRITICAL_HANDOFF
+    expected: str
     factory: Callable[[str], dict[str, Any]]
     device_id: str
     count: int
@@ -115,19 +118,79 @@ class Scenario:
 SCENARIOS: tuple[Scenario, ...] = (
     Scenario("rest", "Chien au repos", "NORMAL", resting_dog, COLLAR_A, 3),
     Scenario("walk", "Chien en balade", "NORMAL", walking_dog, COLLAR_A, 2),
-    Scenario("escape", "Fugue (ESCAPE) sans détresse", "NORMAL", escaping_dog, COLLAR_B, 3),
-    Scenario("escape_critical", "Fugue (ESCAPE) avec détresse", "CRITICAL_HANDOFF", escaping_dog_critical, COLLAR_B, 2),
-    Scenario("critical_rest", "Urgence au repos", "CRITICAL_HANDOFF", critical_at_rest, COLLAR_C, 2),
-    Scenario("escape_medium", "Fugue sans détresse (medium)", "NORMAL", escaping_dog, COLLAR_MEDIUM, 2),
-    Scenario("escape_critical_medium", "Fugue critique (medium)", "CRITICAL_HANDOFF", escaping_dog_critical, COLLAR_MEDIUM, 2),
-    Scenario("critical_rest_medium", "Urgence au repos (medium)", "CRITICAL_HANDOFF", critical_at_rest, COLLAR_MEDIUM, 2),
-    Scenario("escape_large", "Fugue sans détresse (large)", "NORMAL", escaping_dog, COLLAR_LARGE, 2),
-    Scenario("escape_critical_large", "Fugue critique (large)", "CRITICAL_HANDOFF", escaping_dog_critical, COLLAR_LARGE, 2),
-    Scenario("critical_rest_large", "Urgence au repos (large)", "CRITICAL_HANDOFF", critical_at_rest, COLLAR_LARGE, 2),
+    Scenario(
+        "escape", "Fugue (ESCAPE) sans détresse", "NORMAL", escaping_dog, COLLAR_B, 3
+    ),
+    Scenario(
+        "escape_critical",
+        "Fugue (ESCAPE) avec détresse",
+        "CRITICAL_HANDOFF",
+        escaping_dog_critical,
+        COLLAR_B,
+        2,
+    ),
+    Scenario(
+        "critical_rest",
+        "Urgence au repos",
+        "CRITICAL_HANDOFF",
+        critical_at_rest,
+        COLLAR_C,
+        2,
+    ),
+    Scenario(
+        "escape_medium",
+        "Fugue sans détresse (medium)",
+        "NORMAL",
+        escaping_dog,
+        COLLAR_MEDIUM,
+        2,
+    ),
+    Scenario(
+        "escape_critical_medium",
+        "Fugue critique (medium)",
+        "CRITICAL_HANDOFF",
+        escaping_dog_critical,
+        COLLAR_MEDIUM,
+        2,
+    ),
+    Scenario(
+        "critical_rest_medium",
+        "Urgence au repos (medium)",
+        "CRITICAL_HANDOFF",
+        critical_at_rest,
+        COLLAR_MEDIUM,
+        2,
+    ),
+    Scenario(
+        "escape_large",
+        "Fugue sans détresse (large)",
+        "NORMAL",
+        escaping_dog,
+        COLLAR_LARGE,
+        2,
+    ),
+    Scenario(
+        "escape_critical_large",
+        "Fugue critique (large)",
+        "CRITICAL_HANDOFF",
+        escaping_dog_critical,
+        COLLAR_LARGE,
+        2,
+    ),
+    Scenario(
+        "critical_rest_large",
+        "Urgence au repos (large)",
+        "CRITICAL_HANDOFF",
+        critical_at_rest,
+        COLLAR_LARGE,
+        2,
+    ),
 )
 
 
-def generate_scenarios(names: list[str] | None = None) -> Iterator[tuple[Scenario, dict[str, Any]]]:
+def generate_scenarios(
+    names: list[str] | None = None,
+) -> Iterator[tuple[Scenario, dict[str, Any]]]:
     """Génère (scénario, payload) dans l'ordre, filtrable par nom de scénario."""
     for scenario in SCENARIOS:
         if names and scenario.name not in names:

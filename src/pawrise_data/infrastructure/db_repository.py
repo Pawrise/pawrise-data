@@ -14,6 +14,15 @@ INSERT_METRIC_QUERY = """
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
 
+INSERT_ALERT_QUERY = """
+    INSERT INTO critical_alerts (
+        recorded_at, anonymous_collar_id, bpm, respiratory_rate, temperature,
+        activity, fsm_state, weight_kg, age_months, breed_size
+    )
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    ON CONFLICT (anonymous_collar_id, recorded_at) DO NOTHING
+"""
+
 
 class DatabaseRepository:
     """
@@ -21,10 +30,13 @@ class DatabaseRepository:
     Gère toutes les interactions avec notre base PostgreSQL / TimescaleDB
     via un pool de connexions partagé.
     """
+
     def __init__(self, dsn: str, min_size: int = 1, max_size: int = 5):
         """Ouvre un pool de connexions réutilisables vers la base."""
         self.dsn = dsn
-        self.pool = ConnectionPool(dsn, min_size=min_size, max_size=max_size, open=False)
+        self.pool = ConnectionPool(
+            dsn, min_size=min_size, max_size=max_size, open=False
+        )
         self.pool.open(wait=True)
 
     def close(self) -> None:
@@ -64,6 +76,14 @@ class DatabaseRepository:
         with self.pool.connection() as conn, conn.cursor() as cur:
             cur.executemany(INSERT_METRIC_QUERY, [self._to_row(m) for m in metrics])
 
+    def save_alert(self, metric: DogMetric) -> None:
+        """
+        [Opération d'Écriture] - Enregistre une mesure critique dans `critical_alerts`.
+        Idempotent : une alerte rejouée par Kafka (même collier, même instant) est ignorée.
+        """
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(INSERT_ALERT_QUERY, self._to_row(metric))
+
     def get_history(self, collar_id: UUID, days: int = 14) -> list[DogMetric]:
         """
         [Opération de Lecture] - 'Sortir les archives'
@@ -81,7 +101,6 @@ class DatabaseRepository:
             cur.execute(query, (collar_id, f"{days} days"))
             rows = cur.fetchall()
 
-        # On transforme chaque ligne de la base en objet DogMetric (Pydantic)
         return [
             DogMetric(
                 recorded_at=row[0],

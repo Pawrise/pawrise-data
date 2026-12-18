@@ -1,3 +1,13 @@
+# Image Python commune au pont MQTT -> Kafka et au consumer Kafka -> TimescaleDB.
+x-pawrise-app: &pawrise-app
+  build:
+    context: .
+    dockerfile: docker/app.Dockerfile
+  image: pawrise-data-app
+  networks:
+    - pawrise_network
+  restart: unless-stopped
+
 services:
   postgres:
     build: 
@@ -11,8 +21,15 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:-pawrise123}
       POSTGRES_DB: ${DB_NAME:-pawrise_care}
     volumes:
-      - pawrise-db-data:/var/lib/postgresql/data
+      - pawrise-db-data:/home/postgres/pgdata
       - ./docker/postgres:/docker-entrypoint-initdb.d
+    networks:
+      - pawrise_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-pawrise} -d ${DB_NAME:-pawrise_care}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     restart: unless-stopped
 
   kafka:
@@ -31,6 +48,8 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    networks:
+      - pawrise_network
 
   mosquitto:
     image: eclipse-mosquitto:2
@@ -39,7 +58,100 @@ services:
       - "1883:1883"
     volumes:
       - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./docker/mosquitto/acl:/mosquitto/config/acl:ro
+      - ./docker/mosquitto/passwd:/mosquitto/config/passwd:ro
+    networks:
+      - pawrise_network
     restart: unless-stopped
+
+  # Pont MQTT -> Kafka : valide, enrichit et republie les messages des colliers.
+  bridge:
+    <<: *pawrise-app
+    container_name: pawrise-bridge
+    command: ["python", "-m", "pawrise_data.infrastructure.mqtt_ingestion"]
+    environment:
+      # Par défaut : Mosquitto local. Le .env surcharge pour viser un broker distant (TLS).
+      MQTT_HOST: ${MQTT_HOST:-mosquitto}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-bridge}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-${MQTT_BRIDGE_PASSWORD:-bridge-dev}}
+      MQTT_USE_TLS: ${MQTT_USE_TLS:-false}
+      MQTT_CA_CERT: ${MQTT_CA_CERT:-}
+      KAFKA_BROKER_URL: kafka:29092
+    depends_on:
+      - mosquitto
+      - kafka
+
+  # Consumer Kafka -> TimescaleDB : détecte les urgences et archive les mesures normales.
+  consumer:
+    <<: *pawrise-app
+    container_name: pawrise-consumer
+    command: ["python", "-m", "pawrise_data.infrastructure.kafka_consumer"]
+    environment:
+      KAFKA_BROKER_URL: kafka:29092
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:-pawrise}
+      DB_PASSWORD: ${DB_PASSWORD:-pawrise123}
+      DB_NAME: ${DB_NAME:-pawrise_care}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+
+  adminer:
+    image: adminer:latest
+    container_name: pawrise-adminer
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+    networks:
+      - pawrise_network
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: pawrise-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - pawrise-prometheus-data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - pawrise_network
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: pawrise-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GRAFANA_DISCORD_WEBHOOK: ${GRAFANA_DISCORD_WEBHOOK:-https://discord.com/api/webhooks/0/placeholder}
+      DB_USER: ${DB_USER:-pawrise}
+      DB_PASSWORD: ${DB_PASSWORD:-pawrise123}
+      DB_NAME: ${DB_NAME:-pawrise_care}
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - pawrise-grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - postgres
+    networks:
+      - pawrise_network
+    restart: unless-stopped
+
+networks:
+  pawrise_network:
 
 volumes:
   pawrise-db-data:
+  pawrise-prometheus-data:
+  pawrise-grafana-data:

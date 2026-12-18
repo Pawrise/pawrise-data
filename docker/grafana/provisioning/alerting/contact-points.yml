@@ -1,0 +1,20 @@
+apiVersion: 1
+contactPoints:
+- orgId: 1
+  name: discord-pawrise
+  receivers:
+  - uid: discord-pawrise
+    type: discord
+    settings:
+      # Lue depuis la variable d'environnement GRAFANA_DISCORD_WEBHOOK (cf. .env).
+      url: $GRAFANA_DISCORD_WEBHOOK
+      # Pas de "$" dans ces modèles : Grafana les lirait comme des variables d'environnement.
+      title: '{{ if eq .Status "firing" }}ALERTE{{ else }}RÉSOLU{{ end }} | {{ .CommonLabels.alertname }}'
+      message: |-
+        {{ range .Alerts }}**Statut** : {{ if eq .Status "firing" }}en cours{{ else }}résolue{{ end }}
+        **Gravité** : {{ .Labels.severity }}
+        **Début** : {{ .StartsAt.Format "02/01/2006 15:04:05" }} UTC
+        {{ if eq .Status "resolved" }}**Fin** : {{ .EndsAt.Format "02/01/2006 15:04:05" }} UTC
+        {{ end }}**Détail** : {{ .Annotations.summary }}
+        {{ end }}
+    disableResolveMessage: false

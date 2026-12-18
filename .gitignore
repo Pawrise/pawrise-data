@@ -20,11 +20,15 @@ venv.bak/
 *.swp
 *.swo
 
-# Docker
-.dockerignore
-
 # Context
 CONTEXT.md
 .claudeignore
 CLAUDE.md
 .claude
+# Mosquitto : mots de passe hachés (générés par gen_passwd.sh)
+docker/mosquitto/passwd
+
+# Couverture
+htmlcov/
+.coverage
+.coverage.*

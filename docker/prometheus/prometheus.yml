@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: pawrise-consumer
+    static_configs:
+      - targets: ["consumer:8000"]
+
+  - job_name: pawrise-mqtt-bridge
+    static_configs:
+      - targets: ["bridge:8001"]
