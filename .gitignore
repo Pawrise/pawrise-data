@@ -20,9 +20,6 @@ venv.bak/
 *.swp
 *.swo
 
-# Docker
-.dockerignore
-
 # Context
 CONTEXT.md
 .claudeignore
