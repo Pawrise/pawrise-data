@@ -170,7 +170,7 @@ Le traitement s'organise comme une chaîne étape par étape :
 - Sauvegarde de l'historique en base et scripts de simulation.
 - Pipeline CI avec notification Discord.
 
-**Follow-up 2 (depuis le 9 octobre) : pipeline complet et supervision**
+**Follow-up 2 (du 9 octobre au 13 novembre) : pipeline complet et supervision**
 - **Ingestion** : Mosquitto et pont `mqtt_ingestion.py` (validation, bpm lissé, profil du chien simulé en attendant le backend).
 - **Garde-fou V2** : seuils selon le poids, l'âge et la taille, prise en compte de l'activité et de la moyenne du BPM.
 - **Alertes** : Critical Handoff sur `critical_alerts_topic` et dans la table `critical_alerts`, lue en SQL par le module IA.
@@ -179,7 +179,16 @@ Le traitement s'organise comme une chaîne étape par étape :
 - **Supervision** : métriques Prometheus (consumer et pont), 2 dashboards Grafana et 8 règles d'alerte, pensés pour surveiller une flotte sans regarder chaque collier.
 - **Fiabilité** : volume Postgres corrigé pour conserver les données, 84 tests, schéma d'architecture mis à jour.
 
-**Prochaine étape** : brancher la vraie source du profil chien (backend), configurer les notifications d'alerte, faire un test de charge et fixer avec Yassine ses accès à la base.
+**Follow-up 3 (depuis le 13 novembre) : sécurité, alertes, Docker et charge**
+- **Sécurité MQTT** : broker Mosquitto sans accès anonyme, droits par compte (`bridge` lit, `iot` publie), mots de passe dans `.env`. Le pont sait aussi se connecter à un broker distant en TLS (`MQTT_HOST`, `MQTT_PORT`, `MQTT_USE_TLS`).
+- **Qualité** : `make check` reproduit le CI en local (ruff, format, tests, couverture), seuil de couverture à 90 %, 107 tests (95 % de couverture). Le CI GitHub enchaîne `python / lint-test` et `secret-scan / gitleaks` sur chaque pull request.
+- **Alertes Discord** : point de contact Grafana et politique de notification provisionnés, message structuré (statut, gravité, début, fin, détail). Notification réelle reçue.
+- **Docker** : le pont MQTT et le consumer tournent désormais dans le Compose, Prometheus les cible par nom de service.
+- **Test de charge** : paliers de 100 à 1 000 messages par seconde (30 000 messages), aucune perte, aucun message en DLQ, retard Kafka à 0. La limite n'a pas été atteinte (un seul publieur, un consumer, topic à une partition).
+- **Broker IoT** : identifiants reçus, script d'écoute `mqtt_listener.py` pour voir les messages bruts. La connexion à `pawrise-sense.duckdns.org:8883` est bloquée côté broker (coupure pendant la poignée de main TLS), correction attendue de l'équipe IoT.
+- **Architecture** : la vraie base (App-DB, Neon) est gérée par le backend, celle de ce dépôt est une base de test. Neon ne supporte que la version Apache-2 de TimescaleDB (ni compression ni agrégat continu) : un TimescaleDB séparé est recommandé.
+
+**Prochaine étape** : récupérer les données réelles du broker IoT dès que son TLS fonctionne, adapter le schéma aux colonnes réelles de la base du backend, brancher la vraie source du profil chien, fixer avec Yassine ses accès à la base et ajuster les seuils d'alerte avec le volume réel.
 
 ### Ce qui est fait
 
@@ -192,7 +201,7 @@ Le traitement s'organise comme une chaîne étape par étape :
 - **TimescaleDB** : hypertable (table partitionnée par période), compression à 7 jours, suppression à 90 jours, agrégat continu `daily_dog_metrics` (vue matérialisée moyenne/min/max par jour et par collier, validée sur stack réelle).
 - **Monitoring** : le consumer expose `:8000/metrics` (insérés, DLQ, alertes, durée de lot, lag Kafka = messages en attente) et le pont MQTT `:8001/metrics` (reçus, rejetés, publiés, erreurs Kafka). Prometheus les collecte, Grafana les affiche (dashboards « Pawrise - Santé du pipeline » et « Pawrise - Flotte de colliers ») et déclenche 8 règles d'alerte.
 - **pgvector préparé** : table `ai_insights` (`VECTOR(1536)`, index HNSW), vide : réservée au module IA de Yassine.
-- **Tests et mocks** : `mock_generator`, `mock_producer`, `test_interceptor` et 84 tests (smoke test e2e ignoré sans stack Docker).
+- **Tests et mocks** : `mock_generator`, `mock_producer`, `test_interceptor` et 107 tests (smoke test e2e ignoré sans stack Docker).
 
 ### Hors périmètre (décisions d'architecture)
 
@@ -224,11 +233,13 @@ Cette commande crée le `.venv` du projet et installe toutes les dépendances.
 docker compose up -d
 ```
 
-Lance PostgreSQL (`5432`), Kafka (`9092`), Mosquitto (`1883`), Adminer (`8080`), Prometheus (`9090`) et Grafana (`3000`). Au premier démarrage, `docker/postgres/init.sql` crée les tables (dont `critical_alerts`), l'hypertable, les politiques de compression et de rétention, et l'agrégat continu `daily_dog_metrics`. Sur une base déjà initialisée, le script ne rejoue pas : appliquer la table à la main avec `docker exec -i pawrise-postgres psql -U pawrise -d pawrise_care < docker/postgres/init.sql` (les `IF NOT EXISTS` le rendent sans risque) ou repartir de zéro avec `docker compose down -v`.
+Lance PostgreSQL (`5432`), Kafka (`9092`), Mosquitto (`1883`), Adminer (`8080`), Prometheus (`9090`), Grafana (`3000`), ainsi que le pont MQTT et le consumer (conteneurs `pawrise-bridge` et `pawrise-consumer`). Au premier démarrage, `docker/postgres/init.sql` crée les tables (dont `critical_alerts`), l'hypertable, les politiques de compression et de rétention, et l'agrégat continu `daily_dog_metrics`. Sur une base déjà initialisée, le script ne rejoue pas : appliquer la table à la main avec `docker exec -i pawrise-postgres psql -U pawrise -d pawrise_care < docker/postgres/init.sql` (les `IF NOT EXISTS` le rendent sans risque) ou repartir de zéro avec `docker compose down -v`.
 
 La configuration par défaut convient en local. Pour la modifier, copier `.env.example` en `.env` et ajuster les variables.
 
 ### 3. Lancer la pipeline
+
+Le pont et le consumer démarrent déjà avec `docker compose up -d`. Ne lancer les commandes ci-dessous que pour les exécuter sur l'hôte, après avoir arrêté les conteneurs (`docker compose stop bridge consumer`), sinon les messages sont traités deux fois.
 
 Chaque commande tourne en continu : l'ouvrir dans son propre terminal, dans cet ordre.
 
@@ -287,7 +298,7 @@ Métriques : `pawrise_messages_inserted_total`, `pawrise_messages_dlq_total`, `p
 
 Le pont MQTT expose aussi ses métriques sur `http://localhost:8001/metrics` (variable `BRIDGE_METRICS_PORT`) : `pawrise_mqtt_messages_received_total`, `pawrise_mqtt_messages_rejected_total`, `pawrise_mqtt_messages_published_total`, `pawrise_mqtt_kafka_delivery_errors_total`, `pawrise_mqtt_tracked_collars`.
 
-Grafana est provisionné automatiquement avec deux sources (Prometheus et TimescaleDB) et deux dashboards. Le consumer et le pont tournent sur l'hôte : Prometheus les joint via `host.docker.internal:8000` et `:8001`.
+Grafana est provisionné automatiquement avec deux sources (Prometheus et TimescaleDB) et deux dashboards. Le consumer et le pont tournent dans le Compose : Prometheus les joint par nom de service (`consumer:8000` et `bridge:8001`).
 
 **Surveiller des milliers de colliers : par exception, pas collier par collier.** Personne ne peut regarder chaque collier. Le monitoring répond donc à trois questions, dans cet ordre : le pipeline tourne-t-il, la flotte envoie-t-elle des données, quels colliers méritent un coup d'œil.
 
@@ -308,7 +319,7 @@ Règles d'alerte provisionnées (`docker/grafana/provisioning/alerting/rules.yml
 | Colliers silencieux | plus de 20 % de la flotte (vue sur 24 h) muette depuis 10 min |
 | Rafale d'alertes critiques | plus de 20 alertes critiques en 5 min |
 
-Les règles s'affichent dans Grafana (Alerting). Pour être prévenu automatiquement (Discord, Slack, email), ajouter un point de contact dans Grafana > Alerting > Contact points puis l'associer à la politique de notification par défaut. Les seuils sont des valeurs de départ à ajuster avec le volume réel de la flotte.
+Les règles s'affichent dans Grafana (Alerting). Les alertes sont envoyées sur Discord : le point de contact `discord-pawrise` et la politique de notification sont provisionnés (`docker/grafana/provisioning/alerting/`). Renseigner `GRAFANA_DISCORD_WEBHOOK` dans `.env` avec l'URL du webhook du salon, puis recréer Grafana (`docker compose up -d grafana`). Les seuils sont des valeurs de départ à ajuster avec le volume réel de la flotte.
 
 ### Sécurité du broker MQTT (local et pré-prod)
 
@@ -333,13 +344,22 @@ MQTT_USERNAME=bridge MQTT_PASSWORD="$MQTT_BRIDGE_PASSWORD" uv run python -m pawr
 MQTT_USERNAME=iot MQTT_PASSWORD="$MQTT_IOT_PASSWORD" uv run python -m pawrise_data.scripts.mock_producer
 ```
 
-Reste à faire avant une vraie pré-prod exposée : chiffrer avec TLS (port 8883 et certificat), ne plus publier le port 1883, sécuriser Kafka (`SASL_SSL`) et remplacer les mots de passe par défaut de la base et de Grafana.
+Pour lire un broker distant en TLS (par exemple celui de l'équipe IoT), renseigner dans `.env` `MQTT_HOST`, `MQTT_PORT` (8883), `MQTT_USERNAME`, `MQTT_PASSWORD` et `MQTT_USE_TLS=true` (`MQTT_CA_CERT` seulement pour une autorité privée). Le service `bridge` du Compose les lit et retombe sur le Mosquitto local si elles sont absentes. Pour vérifier la connexion et voir les messages bruts sans passer par le pipeline :
+
+```bash
+set -a; source .env; set +a
+uv run python -m pawrise_data.scripts.mqtt_listener --max 5
+```
+
+Reste à faire avant une vraie pré-prod exposée : chiffrer aussi le Mosquitto local avec TLS (port 8883 et certificat), ne plus publier le port 1883, sécuriser Kafka (`SASL_SSL`) et remplacer les mots de passe par défaut de la base et de Grafana.
 
 ### Tests
 
 ```bash
-uv run pytest
+make check
 ```
+
+`make check` enchaîne ruff, la vérification du format, pytest et la couverture (seuil de 90 %), comme le CI GitHub. Pour lancer seulement les tests : `uv run pytest`.
 
 Le smoke test e2e est ignoré tant que la stack Docker n'est pas démarrée (`docker compose up -d`).
 
