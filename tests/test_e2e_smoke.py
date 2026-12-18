@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -159,6 +160,7 @@ def _fetch_rows(collar_id: UUID) -> list[tuple]:
 def test_mqtt_to_timescaledb_smoke(pipeline: None) -> None:
     """Test de fumée : un message MQTT traverse tout le pipeline et arrive en base, enrichi."""
     collar_id = uuid4()
+    started_at = datetime.now(UTC) - timedelta(minutes=1)
     _publish(
         collar_id,
         {
@@ -188,7 +190,9 @@ def test_mqtt_to_timescaledb_smoke(pipeline: None) -> None:
         assert age >= 0
         assert breed in {"small", "medium", "large"}
     finally:
+        # Le filtre sur la date évite de toucher les chunks compressés (suppression refusée par TimescaleDB).
         with psycopg.connect(DSN, autocommit=True) as conn:
             conn.execute(
-                "DELETE FROM dog_metrics WHERE anonymous_collar_id = %s", (collar_id,)
+                "DELETE FROM dog_metrics WHERE anonymous_collar_id = %s AND recorded_at >= %s",
+                (collar_id, started_at),
             )
