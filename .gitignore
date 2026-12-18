@@ -31,3 +31,4 @@ docker/mosquitto/passwd
 # Couverture
 htmlcov/
 .coverage
+.coverage.*
